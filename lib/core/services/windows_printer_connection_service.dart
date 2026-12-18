@@ -5,7 +5,10 @@ import '../models/modules/listener/printer_connection_status.dart';
 
 /// Read-only device check, separate from the spooler's cached queue status.
 class WindowsPrinterConnectionService {
-  Future<PrinterConnectionStatus> check(String printerName) async {
+  Future<PrinterConnectionStatus> check(
+    String printerName, {
+    bool probeNetwork = false,
+  }) async {
     if (!Platform.isWindows) {
       return const PrinterConnectionStatus(
         PrinterAvailability.unknown,
@@ -30,7 +33,10 @@ class WindowsPrinterConnectionService {
           '-EncodedCommand',
           encoded,
         ],
-        environment: {'WMS_STATUS_PRINTER': printerName},
+        environment: {
+          'WMS_STATUS_PRINTER': printerName,
+          'WMS_PROBE_NETWORK': probeNetwork ? '1' : '0',
+        },
       );
       final output = process.stdout.transform(utf8.decoder).join();
       final errors = process.stderr.drain<void>();
@@ -56,6 +62,10 @@ class WindowsPrinterConnectionService {
         PrinterAvailability.ready,
         'Perangkat USB printer terdeteksi pada port yang dipilih. Status kertas tetap bergantung pada driver.',
       ),
+      'networkConnected' => const PrinterConnectionStatus(
+        PrinterAvailability.ready,
+        'Printer jaringan menerima koneksi pada port cetak Windows.',
+      ),
       'offline' => const PrinterConnectionStatus(
         PrinterAvailability.offline,
         'Printer tidak terhubung atau Windows melaporkan printer offline. Periksa daya dan kabel USB.',
@@ -64,9 +74,13 @@ class WindowsPrinterConnectionService {
         PrinterAvailability.unknown,
         'Windows mendeteksi port USB tetapi melaporkan "No Printer Attached". Printer siap belum dapat dikonfirmasi; periksa daya dan driver.',
       ),
+      'unknown' => const PrinterConnectionStatus(
+        PrinterAvailability.queueAvailable,
+        'Antrean Windows tersedia untuk mencetak. Port atau driver ini tidak melaporkan koneksi fisik.',
+      ),
       _ => const PrinterConnectionStatus(
         PrinterAvailability.unknown,
-        'Antrean printer tersedia, tetapi koneksi fisik belum dapat dikonfirmasi untuk port/driver ini.',
+        'Status printer tidak dapat dibaca.',
       ),
     };
   }
@@ -80,6 +94,22 @@ if ($null -eq $printer -or $printer.WorkOffline -or $printer.PrinterStatus -eq 7
   exit
 }
 $port = [string]$printer.PortName
+# Standard TCP/IP RAW queues expose the configured print host and port.
+$tcpPort = if ($env:WMS_PROBE_NETWORK -eq '1' -and $port -notmatch '^USB\d+$') { Get-CimInstance Win32_TCPIPPrinterPort | Where-Object { $_.Name -eq $port } | Select-Object -First 1 }
+if ($null -ne $tcpPort -and $tcpPort.Protocol -eq 1) {
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $connection = $client.ConnectAsync([string]$tcpPort.HostAddress, [int]$tcpPort.PortNumber)
+    if ($connection.Wait(1500) -and $client.Connected) {
+      @{state='networkConnected'} | ConvertTo-Json -Compress
+    } else {
+      @{state='offline'} | ConvertTo-Json -Compress
+    }
+  } catch {
+    @{state='offline'} | ConvertTo-Json -Compress
+  } finally { $client.Dispose() }
+  exit
+}
 if ($port -notmatch '^USB\d+$') {
   @{state='unknown'} | ConvertTo-Json -Compress
   exit

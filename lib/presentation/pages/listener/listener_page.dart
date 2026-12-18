@@ -9,9 +9,11 @@ import '../../../core/cubit/modules/listener/listener_cubit.dart';
 import '../../../core/cubit/modules/listener/listener_state.dart';
 import '../../../core/services/preview_window_service.dart';
 import '../../../core/services/file_opener_service.dart';
+import '../../../core/services/label_print_service.dart';
 import 'widgets/dashboard_view.dart';
 import 'widgets/file_preview_view.dart';
 import 'widgets/listener_navigation.dart';
+import 'widgets/generate_qr_view.dart';
 import 'widgets/settings_view.dart';
 import 'widgets/file_scan_view.dart';
 import 'widgets/print_label_view.dart';
@@ -35,26 +37,50 @@ class _ListenerPageState extends State<ListenerPage> {
   final testCode = TextEditingController();
   late final PreviewWindowService previewWindows =
       widget.previewWindows ?? DesktopPreviewWindowService();
+  final qrWindows = DesktopPreviewWindowService();
+  final qrDraft = GenerateQrDraft();
   bool populated = false;
   bool historyReady = false;
   int selectedIndex = 0;
   String? lastHandledHistoryId;
   String? inlinePreviewPath;
 
-  static const titles = ['Dashboard', 'File Scan', 'Pengaturan', 'Print label'];
+  static const titles = [
+    'Dashboard',
+    'File Scan',
+    'Pengaturan',
+    'Print label',
+    if (ListenerConstants.generateQrEnabled) 'Text to QR',
+  ];
   static const subtitles = [
     'Pantau koneksi PC dan hasil scan terbaru.',
     'Pantau scan file dari mobile dan pilih hasil yang cocok.',
     'Atur folder dokumen dan koneksi lokal.',
     'Cetak label dari PC atau kirim teks dari mobile.',
+    if (ListenerConstants.generateQrEnabled)
+      'Buat satu kode QR untuk setiap teks.',
   ];
 
   @override
   void initState() {
     super.initState();
+    LabelPrintService.instance.currentPrint.addListener(_onPrint);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) context.read<ListenerCubit>().initialize();
     });
+  }
+
+  final _printScroll = ScrollController(keepScrollOffset: false);
+  Object? _lastPrint;
+  void _onPrint() {
+    final job = LabelPrintService.instance.currentPrint.value?.job;
+    if (mounted && job != null && !identical(job, _lastPrint)) {
+      _lastPrint = job;
+      setState(() => selectedIndex = 3);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _printScroll.hasClients) _printScroll.jumpTo(0);
+      });
+    }
   }
 
   void showMessage(String message) {
@@ -232,12 +258,15 @@ class _ListenerPageState extends State<ListenerPage> {
 
   @override
   void dispose() {
+    LabelPrintService.instance.currentPrint.removeListener(_onPrint);
+    _printScroll.dispose();
     for (final controller in folders) {
       controller.dispose();
     }
     port.dispose();
     key.dispose();
     testCode.dispose();
+    unawaited(qrWindows.close());
     super.dispose();
   }
 
@@ -381,7 +410,17 @@ class _ListenerPageState extends State<ListenerPage> {
                                   openPreviewExternal(inlinePreviewPath!),
                             ),
                           )
+                        : ListenerConstants.generateQrEnabled &&
+                              selectedIndex == 4
+                        ? GenerateQrView(
+                            draft: qrDraft,
+                            showWindow: qrWindows.showQr,
+                            closeWindow: qrWindows.close,
+                          )
                         : SingleChildScrollView(
+                            controller: selectedIndex == 3
+                                ? _printScroll
+                                : null,
                             padding: const EdgeInsets.all(28),
                             child: Center(
                               child: ConstrainedBox(
@@ -425,6 +464,11 @@ class _ListenerPageState extends State<ListenerPage> {
                   icon: Icon(Icons.print_outlined),
                   label: 'Print label',
                 ),
+                if (ListenerConstants.generateQrEnabled)
+                  BottomNavigationBarItem(
+                    icon: Icon(Icons.qr_code_2),
+                    label: 'Text to QR',
+                  ),
               ],
             ),
     );

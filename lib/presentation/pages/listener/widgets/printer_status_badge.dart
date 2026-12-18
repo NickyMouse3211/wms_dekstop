@@ -20,12 +20,16 @@ class PrinterStatusBadge extends StatelessWidget {
           PrinterAvailability.submitted => 'PRINTER DIKONFIRMASI',
           PrinterAvailability.offline => 'PRINTER OFFLINE',
           PrinterAvailability.notConfigured => 'PRINTER BELUM DIATUR',
+          PrinterAvailability.queueAvailable => 'ANTREAN TERSEDIA',
           PrinterAvailability.unknown => 'STATUS BELUM TERVERIFIKASI',
           PrinterAvailability.checking => 'MEMERIKSA PRINTER',
         };
         return Tooltip(
           message: status.availability == PrinterAvailability.unknown
-              ? [status.message, 'Silakan coba print pertama untuk memverifikasi status.'].join('\n')
+              ? [
+                  status.message,
+                  'Silakan coba print pertama untuk memverifikasi status.',
+                ].join('\n')
               : status.message,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

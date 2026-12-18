@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:io';
 import 'package:pdf/pdf.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -17,12 +18,26 @@ class FakeConnectionService extends WindowsPrinterConnectionService {
     'confirmed',
   );
   @override
-  Future<PrinterConnectionStatus> check(String printerName) async => status;
+  Future<PrinterConnectionStatus> check(
+    String printerName, {
+    bool probeNetwork = false,
+  }) async => status;
 }
 
 class FakePrinterService extends LabelPrintService {
   FakePrinterService({WindowsPrinterConnectionService? probe})
-    : super(connectionService: probe ?? FakeConnectionService());
+    : super(
+        connectionService: probe ?? FakeConnectionService(),
+        configFile: _testConfig(),
+      );
+  static File _testConfig() {
+    final dir = Directory.systemTemp.createTempSync('listener-print-');
+    addTearDown(() => dir.delete(recursive: true));
+    return File('${dir.path}/printer.json');
+  }
+
+  Completer<bool>? spoolResponse;
+  Uint8List? submittedBytes;
   LabelPrinterSettings settings = const LabelPrinterSettings();
   List<Printer> devices = [];
   bool fail = false;
@@ -32,7 +47,11 @@ class FakePrinterService extends LabelPrintService {
     Printer printer,
     Uint8List bytes,
     PdfPageFormat format,
-  ) async => acceptSubmission;
+  ) async {
+    submittedBytes = bytes;
+    return await (spoolResponse?.future ?? Future.value(acceptSubmission));
+  }
+
   int checks = 0;
   @override
   Future<LabelPrinterSettings> load() async => settings;
@@ -56,6 +75,84 @@ class PendingStatusService extends LabelPrintService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'shows the submitted bytes while spooling and archives accepted jobs only',
+    () async {
+      final service = FakePrinterService()
+        ..settings = const LabelPrinterSettings(url: 'label')
+        ..devices = [const Printer(url: 'label', isAvailable: true)]
+        ..spoolResponse = Completer<bool>();
+      final shown = Completer<void>();
+      service.currentPrint.addListener(() {
+        if (!shown.isCompleted) shown.complete();
+      });
+      final pending = service.printLabel('BOX1', 'qr');
+      await shown.future;
+      expect(service.currentPrint.value!.bytes, same(service.submittedBytes));
+      expect(await service.history.load(), isEmpty);
+      service.spoolResponse!.complete(true);
+      expect((await pending).status, 200);
+      final entry = (await service.history.load()).single;
+      expect(await entry.file.readAsBytes(), service.submittedBytes);
+      service.spoolResponse = null;
+      service.acceptSubmission = false;
+      expect((await service.printLabel('BOX2', 'qr')).status, 500);
+      expect(
+        (await service.history.load()).single.snapshot.title,
+        contains('BOX1'),
+      );
+    },
+  );
+  test(
+    'split label fields require a ready printer and matching saved paper',
+    () async {
+      final probe = FakeConnectionService();
+      final service = FakePrinterService(probe: probe)
+        ..settings = const LabelPrinterSettings(url: 'label', splitPaper: 'A4')
+        ..devices = [const Printer(url: 'label', isAvailable: true)];
+      final fields = [
+        for (final box in ['BOX1', 'BOX2'])
+          {
+            'box': box,
+            'assy': 'ASSY',
+            'quantity': '1',
+            'payload': '$box,ASSY,1',
+            'assy_name': 'Harness',
+            'ref_pno': 'REF',
+          },
+      ];
+      expect((await service.splitPrinterStatus()).paper, 'A4');
+      expect((await service.printBoxLabels(fields, 'A5')).status, 409);
+      expect((await service.printBoxLabels(fields, 'A4')).status, 200);
+      expect(
+        (await service.printBoxLabels(fields, 'A4', isMerge: true)).status,
+        200,
+      );
+      expect(
+        (await service.history.load()).first.snapshot.title,
+        'Merge Box · BOX1 → BOX2',
+      );
+      probe.status = WindowsPrinterConnectionService.fromObservation({
+        'state': 'unknown',
+      });
+      expect(probe.status.ready, isFalse);
+      expect((await service.splitPrinterStatus()).paper, 'A4');
+      expect((await service.printBoxLabels(fields, 'A4')).status, 200);
+      for (final state in ['placeholder', 'offline']) {
+        probe.status = WindowsPrinterConnectionService.fromObservation({
+          'state': state,
+        });
+        expect((await service.splitPrinterStatus()).status, 503);
+        expect((await service.printBoxLabels(fields, 'A4')).status, 503);
+      }
+      probe.status = const PrinterConnectionStatus(
+        PrinterAvailability.unknown,
+        'unknown',
+      );
+      expect((await service.splitPrinterStatus()).status, 503);
+      expect((await service.printBoxLabels(fields, 'A4')).status, 503);
+    },
+  );
   test(
     'successful submission survives unknown status but clears on disconnect or failed print',
     () async {

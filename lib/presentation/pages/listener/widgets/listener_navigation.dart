@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/constants/listener_constants.dart';
 import '../../../../core/constants/wms_theme.dart';
 
 class ListenerNavigation extends StatelessWidget {
@@ -100,6 +101,11 @@ class ListenerNavigation extends StatelessWidget {
         selectedIcon: Icon(Icons.print),
         label: Text('Print label'),
       ),
+      if (ListenerConstants.generateQrEnabled)
+        NavigationRailDestination(
+          icon: Icon(Icons.qr_code_2),
+          label: Text('Text to QR'),
+        ),
     ],
   );
 }

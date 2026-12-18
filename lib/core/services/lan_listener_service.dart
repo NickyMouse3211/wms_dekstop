@@ -8,6 +8,11 @@ import '../models/modules/listener/scan_result.dart';
 class LanListenerService {
   HttpServer? _server;
   Future<ScanResult> Function(String text, String type)? onPrintLabel;
+  Future<ScanResult> Function()? onSplitPrinterStatus;
+  Future<ScanResult> Function(List<dynamic> labels, String paper)?
+  onSplitLabels;
+  Future<ScanResult> Function(List<dynamic> labels, String paper)?
+  onMergeLabels;
   int? get boundPort => _server?.port;
 
   Future<void> start(
@@ -29,27 +34,45 @@ class LanListenerService {
     Future<ScanResult> Function(String code) onScan,
   ) async {
     ScanResult result;
+    final merge = request.uri.path == '/print-merge-box';
+    final boxJob = merge || request.uri.path == '/print-split-box';
+    final limit = boxJob ? 16 * 1024 : ListenerConstants.maxRequestBytes;
     if (request.method == 'GET' && request.uri.path == '/health') {
       result = const ScanResult(200, 'WMS Windows Listener aktif');
     } else if (request.method != 'POST' ||
-        !['/scan', '/print-label'].contains(request.uri.path)) {
+        ![
+          '/scan',
+          '/print-label',
+          '/split-printer',
+          '/print-split-box',
+          '/print-merge-box',
+        ].contains(request.uri.path)) {
       result = const ScanResult(404, 'Endpoint tidak ditemukan');
     } else if (request.headers.value('X-Listener-Key') != settings.key) {
       result = const ScanResult(401, 'Kunci akses salah');
-    } else if (request.headers.contentLength >
-        ListenerConstants.maxRequestBytes) {
+    } else if (request.headers.contentLength > limit) {
       result = const ScanResult(413, 'Permintaan terlalu besar');
     } else {
       try {
         final bytes = <int>[];
         await for (final chunk in request) {
           bytes.addAll(chunk);
-          if (bytes.length > ListenerConstants.maxRequestBytes) {
+          if (bytes.length > limit) {
             throw const FormatException('Permintaan terlalu besar');
           }
         }
         final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-        if (request.uri.path == '/print-label') {
+        if (request.uri.path == '/split-printer') {
+          result =
+              await onSplitPrinterStatus?.call() ??
+              const ScanResult(503, 'Printer belum tersedia.');
+        } else if (boxJob) {
+          final handler = merge ? onMergeLabels : onSplitLabels;
+          result = data['labels'] is List && data['paper'] is String
+              ? await handler?.call(data['labels'], data['paper']) ??
+                    const ScanResult(503, 'Printer belum tersedia.')
+              : const ScanResult(400, 'Data label atau template tidak valid.');
+        } else if (request.uri.path == '/print-label') {
           if (data['text'] is! String ||
               (data['type'] != null && data['type'] is! String)) {
             result = const ScanResult(400, 'Data label tidak valid.');

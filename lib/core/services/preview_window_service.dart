@@ -40,12 +40,15 @@ class DesktopPreviewWindowService implements PreviewWindowService {
   Future<void> close() => _schedule(_closeCurrent);
 
   @override
-  Future<void> show(String path) => _schedule(() async {
+  Future<void> show(String path) => _show({'type': 'preview', 'path': path});
+
+  Future<void> showQr(List<String> values) =>
+      _show({'type': 'qrPreview', 'values': values});
+
+  Future<void> _show(Map<String, dynamic> arguments) => _schedule(() async {
     await _closeCurrent();
     _current = await WindowController.create(
-      WindowConfiguration(
-        arguments: jsonEncode({'type': 'preview', 'path': path}),
-      ),
+      WindowConfiguration(arguments: jsonEncode(arguments)),
     );
   });
 }

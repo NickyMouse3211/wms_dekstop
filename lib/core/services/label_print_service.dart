@@ -1,8 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'box_label_layout.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/painting.dart' show EdgeInsets;
+import 'package:flutter/foundation.dart';
+import 'print_history_store.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -56,6 +61,7 @@ class LabelMargins {
 
 class LabelPrinterSettings {
   const LabelPrinterSettings({
+    this.splitPaper = 'A5',
     this.url = '',
     this.name = '',
     this.qrWidth = 60,
@@ -67,6 +73,15 @@ class LabelPrinterSettings {
     this.qrMargins = const LabelMargins(),
     this.barcodeMargins = const LabelMargins(),
   });
+  static const splitFormats = {
+    'A4': PdfPageFormat.a4,
+    'A5': PdfPageFormat(148 * PdfPageFormat.mm, 210 * PdfPageFormat.mm),
+    'A6': PdfPageFormat(105 * PdfPageFormat.mm, 148 * PdfPageFormat.mm),
+    '50x30': PdfPageFormat(50 * PdfPageFormat.mm, 30 * PdfPageFormat.mm),
+    '60x40': PdfPageFormat(60 * PdfPageFormat.mm, 40 * PdfPageFormat.mm),
+    '100x75': PdfPageFormat(100 * PdfPageFormat.mm, 75 * PdfPageFormat.mm),
+  };
+  final String splitPaper;
   final String url;
   final String name;
   final double qrWidth;
@@ -94,6 +109,9 @@ class LabelPrinterSettings {
   }
 
   String? validate() {
+    if (!splitFormats.containsKey(splitPaper)) {
+      return 'Template Split Box tidak valid.';
+    }
     if (url.isEmpty) return 'Pilih printer di Pengaturan.';
     for (final size in [
       (qrWidth, qrHeight, 'QR'),
@@ -103,10 +121,10 @@ class LabelPrinterSettings {
       if (!width.isFinite ||
           !height.isFinite ||
           width < 30 ||
-          width > 200 ||
+          width > 210.001 ||
           height < 25 ||
-          height > 200) {
-        return 'Ukuran label $label: lebar 30–200 mm, tinggi 25–200 mm.';
+          height > 297.001) {
+        return 'Ukuran label $label: lebar 30–210 mm, tinggi 25–297 mm.';
       }
     }
     return qrMargins.validate(qrWidth, qrHeight, 'QR') ??
@@ -131,10 +149,57 @@ class LabelPrintService {
   bool _printing = false;
   String? _lastSuccessfulPrinter;
 
+  late final history = PrintHistoryStore(
+    Directory('${_file.parent.path}/print_history'),
+  );
+  final currentPrint =
+      ValueNotifier<({PrintSnapshot job, Uint8List bytes, String status})?>(
+        null,
+      );
+  final historyRevision = ValueNotifier(0);
+
+  Future<ScanResult> _submitWithPreview(
+    Printer printer,
+    Uint8List bytes,
+    PdfPageFormat format,
+    String title,
+    String paper,
+  ) async {
+    final job = PrintSnapshot(title, paper, printer.name, DateTime.now());
+    void publish(String status) {
+      currentPrint.value = (job: job, bytes: bytes, status: status);
+    }
+
+    publish('Mengirim ke printer…');
+    try {
+      if (!await submitLabel(printer, bytes, format)) {
+        publish('Printer tidak menerima label.');
+        return const ScanResult(500, 'Printer tidak menerima label.');
+      }
+    } catch (_) {
+      publish('Cetak belum terkonfirmasi. Periksa antrean Windows.');
+      rethrow;
+    }
+    _lastSuccessfulPrinter = printer.url;
+    const accepted = 'Label dikirim ke antrean Windows.';
+    publish(accepted);
+    try {
+      await history.save(job, bytes);
+      historyRevision.value++;
+    } catch (_) {
+      const message =
+          'Label dikirim ke antrean Windows, tetapi riwayat gagal disimpan.';
+      publish(message);
+      return const ScanResult(200, message);
+    }
+    return const ScanResult(200, accepted);
+  }
+
   Future<LabelPrinterSettings> load() async {
     if (!await _file.exists()) return const LabelPrinterSettings();
     final data = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
     return LabelPrinterSettings(
+      splitPaper: data['splitPaper'] as String? ?? 'A5',
       url: data['url'] as String? ?? '',
       name: data['name'] as String? ?? '',
       qrPrintText: data['qrPrintText'] as bool? ?? true,
@@ -166,6 +231,7 @@ class LabelPrintService {
     await _file.parent.create(recursive: true);
     await _file.writeAsString(
       jsonEncode({
+        'splitPaper': settings.splitPaper,
         'url': settings.url,
         'name': settings.name,
         'qrWidth': settings.qrWidth,
@@ -184,9 +250,15 @@ class LabelPrintService {
   Future<List<Printer>> printers() => Printing.listPrinters();
 
   /// Read Windows printer availability without sending a print job.
-  Future<PrinterConnectionStatus> printerStatus() async {
+  Future<PrinterConnectionStatus> printerStatus() => _printerStatus();
+
+  Future<PrinterConnectionStatus> _printerStatus({
+    bool probeNetwork = false,
+    LabelPrinterSettings? selected,
+    List<Printer>? devices,
+  }) async {
     try {
-      final settings = await load();
+      final settings = selected ?? await load();
       if (_lastSuccessfulPrinter != settings.url) _lastSuccessfulPrinter = null;
       if (settings.url.isEmpty) {
         return const PrinterConnectionStatus(
@@ -194,7 +266,7 @@ class LabelPrintService {
           'Pilih printer di Pengaturan.',
         );
       }
-      final available = await printers();
+      final available = devices ?? await printers();
       for (final printer in available) {
         if (printer.url == settings.url) {
           if (!printer.isAvailable) {
@@ -204,12 +276,15 @@ class LabelPrintService {
               'Windows melaporkan printer offline, dijeda, atau mengalami kesalahan.',
             );
           }
-          final physical = await _connectionService.check(settings.url);
+          final physical = await _connectionService.check(
+            settings.url,
+            probeNetwork: probeNetwork,
+          );
           if (physical.availability == PrinterAvailability.offline) {
             _lastSuccessfulPrinter = null;
             return physical;
           }
-          if (_lastSuccessfulPrinter == settings.url) {
+          if (!probeNetwork && _lastSuccessfulPrinter == settings.url) {
             return const PrinterConnectionStatus(
               PrinterAvailability.submitted,
               'Pengiriman cetak terakhir diterima antrean Windows. Ini bukan konfirmasi printer masih menyala atau label sudah tercetak.',
@@ -313,6 +388,112 @@ class LabelPrintService {
     usePrinterSettings: false,
   );
 
+  Future<ScanResult> splitPrinterStatus() async {
+    final settings = await load();
+    final status = await _printerStatus(probeNetwork: true, selected: settings);
+    return ScanResult(
+      status.canSubmit ? 200 : 503,
+      status.message,
+      paper: status.canSubmit ? settings.splitPaper : null,
+    );
+  }
+
+  Future<ScanResult> printBoxLabels(
+    List<dynamic> fields,
+    String paper, {
+    bool isMerge = false,
+  }) async {
+    final format = LabelPrinterSettings.splitFormats[paper];
+    if (format == null) return const ScanResult(400, 'Template tidak valid.');
+    if (_printing) return const ScanResult(409, 'Printer sedang digunakan.');
+    _printing = true;
+    try {
+      final layout = BoxLabelLayout.fromData(fields, isMerge: isMerge);
+      final settings = await load();
+      if (settings.splitPaper != paper) {
+        return const ScanResult(409, 'Template printer berubah. Ulangi cetak.');
+      }
+      final available = await printers();
+      final status = await _printerStatus(
+        probeNetwork: true,
+        selected: settings,
+        devices: available,
+      );
+      if (!status.canSubmit) return ScanResult(503, status.message);
+      final printer = available.where(
+        (p) => p.url == settings.url && p.isAvailable,
+      );
+      if (printer.isEmpty) {
+        return const ScanResult(503, 'Printer tidak tersedia.');
+      }
+      final margins = settings.qrMargins;
+      final marginError = margins.validate(
+        format.width / PdfPageFormat.mm,
+        format.height / PdfPageFormat.mm,
+        'Split Box',
+      );
+      if (marginError != null) return ScanResult(400, marginError);
+      final document = pw.Document();
+      final sticker = paper.contains('x');
+      final width = (format.width * 300 / 72).round();
+      final height = (format.height * 300 / 72).round();
+      for (var i = 0; i < (sticker ? 2 : 1); i++) {
+        final image = await layout.renderPage(
+          width,
+          height,
+          i,
+          sticker: sticker,
+          margins:
+              EdgeInsets.fromLTRB(
+                margins.left,
+                margins.top,
+                margins.right,
+                margins.bottom,
+              ) *
+              (300 / 25.4),
+        );
+        try {
+          final png = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (png == null) throw StateError('Gagal membuat label.');
+          final page = pw.MemoryImage(
+            png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+          );
+          document.addPage(
+            pw.Page(
+              pageFormat: format,
+              margin: pw.EdgeInsets.zero,
+              build: (_) => pw.Image(
+                page,
+                width: format.width,
+                height: format.height,
+                fit: pw.BoxFit.fill,
+              ),
+            ),
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+      final bytes = await document.save();
+      return await _submitWithPreview(
+        printer.first,
+        bytes,
+        format,
+        '${isMerge ? 'Merge Box' : 'Split Box'} · ${layout.labels.first['box']} → ${layout.labels.last['box']}',
+        paper,
+      );
+    } on FormatException {
+      return const ScanResult(400, 'Data label tidak valid.');
+    } catch (_) {
+      return const ScanResult(
+        500,
+        'Cetak belum terkonfirmasi. Periksa antrean Windows.',
+      );
+    } finally {
+      _printing = false;
+    }
+  }
+
   Future<ScanResult> printLabel(String text, String type) async {
     final error = validateLabel(text, type);
     if (error != null) return ScanResult(400, error);
@@ -334,15 +515,16 @@ class LabelPrintService {
         );
       }
       final bytes = await buildLabel(text, type, settings);
-      final accepted = await submitLabel(
+      final format = settings.pageFormat(type);
+      final width = type == 'qr' ? settings.qrWidth : settings.barcodeWidth;
+      final height = type == 'qr' ? settings.qrHeight : settings.barcodeHeight;
+      return await _submitWithPreview(
         matches.first,
         bytes,
-        settings.pageFormat(type),
+        format,
+        '${type == 'qr' ? 'QR' : 'Code 128'} · $text',
+        '$width × $height mm',
       );
-      if (accepted) _lastSuccessfulPrinter = settings.url;
-      return accepted
-          ? const ScanResult(200, 'Label dikirim ke antrean printer.')
-          : const ScanResult(500, 'Printer tidak menerima label.');
     } catch (error) {
       return ScanResult(500, 'Gagal mencetak label: $error');
     } finally {

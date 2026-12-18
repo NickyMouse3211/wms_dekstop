@@ -43,6 +43,35 @@ void main() {
     expect((await service.load()).barcodeWidth, 58);
   });
 
+  test(
+    'all stock templates fit QR and barcode settings with millimetre margins',
+    () {
+      for (final entry in LabelPrinterSettings.splitFormats.entries) {
+        final width = entry.value.width / PdfPageFormat.mm;
+        final height = entry.value.height / PdfPageFormat.mm;
+        final settings = LabelPrinterSettings(
+          url: 'printer',
+          splitPaper: entry.key,
+          qrWidth: width,
+          qrHeight: height,
+          barcodeWidth: width,
+          barcodeHeight: height,
+          qrMargins: const LabelMargins(left: 3, right: 5),
+          barcodeMargins: const LabelMargins(top: 2, bottom: 1),
+        );
+        expect(settings.validate(), isNull);
+        expect(
+          settings.pageFormat('qr').availableWidth,
+          closeTo((width - 8) * PdfPageFormat.mm, 0.001),
+        );
+        expect(
+          settings.pageFormat('barcode').availableHeight,
+          closeTo((height - 3) * PdfPageFormat.mm, 0.001),
+        );
+      }
+    },
+  );
+
   test('each print format uses its own page dimensions', () {
     const settings = LabelPrinterSettings(
       url: 'POS-58',
@@ -256,9 +285,10 @@ void main() {
       Future<int> send(
         Map<String, dynamic> payload, {
         String key = 'ABCD2345',
+        String path = '/print-label',
       }) async {
         final request = await client.postUrl(
-          Uri.parse('http://127.0.0.1:${server.boundPort}/print-label'),
+          Uri.parse('http://127.0.0.1:${server.boundPort}$path'),
         );
         request.headers.set('X-Listener-Key', key);
         request.write(jsonEncode(payload));
@@ -272,6 +302,47 @@ void main() {
       expect(await send({'text': 'first'}), 200);
       expect(await send({'text': 'second', 'type': 'barcode'}), 200);
       expect(received, ['qr:first', 'barcode:second']);
+
+      final labels = [
+        for (final box in ['SRC', 'DST']) {'box': box},
+      ];
+      server.onSplitPrinterStatus = () async =>
+          const ScanResult(200, 'Ready', paper: 'A5');
+      server.onSplitLabels = (data, paper) async {
+        expect(data, labels);
+        expect(paper, 'A5');
+        return const ScanResult(200, 'Queued');
+      };
+      var mergeJobs = 0;
+      server.onMergeLabels = (data, paper) async {
+        expect(data, labels);
+        expect(paper, 'A5');
+        mergeJobs++;
+        return const ScanResult(200, 'Queued');
+      };
+      expect(
+        await send(
+          {'paper': 'A5', 'labels': labels},
+          path: '/print-merge-box',
+          key: 'wrong',
+        ),
+        401,
+      );
+      expect(
+        await send({'paper': 'A5', 'labels': labels}, path: '/print-merge-box'),
+        200,
+      );
+      expect(mergeJobs, 1);
+      expect(await send({}, path: '/split-printer', key: 'wrong'), 401);
+      expect(await send({}, path: '/split-printer'), 200);
+      expect(
+        await send({'paper': 'A5', 'labels': labels}, path: '/print-split-box'),
+        200,
+      );
+      expect(
+        await send({'paper': 'A5', 'pdf': 'invalid'}, path: '/print-split-box'),
+        400,
+      );
     },
   );
 }

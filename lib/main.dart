@@ -14,6 +14,7 @@ import 'core/cubit/modules/listener/listener_cubit.dart';
 import 'core/repository/modules/listener_repository.dart';
 import 'presentation/pages/listener/listener_page.dart';
 import 'presentation/pages/preview/preview_window_app.dart';
+import 'presentation/pages/preview/qr_preview_view.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,7 +29,11 @@ Future<void> main() async {
   final previewPath = arguments != null && arguments['type'] == 'preview'
       ? arguments['path'] as String?
       : null;
-  if (previewPath != null && previewPath.isNotEmpty) {
+  final qrValues = arguments?['type'] == 'qrPreview'
+      ? (arguments?['values'] as List?)?.cast<String>()
+      : null;
+  if ((previewPath != null && previewPath.isNotEmpty) ||
+      (qrValues != null && qrValues.isNotEmpty)) {
     await windowManager.ensureInitialized();
     await currentWindow.setWindowMethodHandler((call) async {
       if (call.method == 'closePreview') {
@@ -37,14 +42,16 @@ Future<void> main() async {
       }
       throw MissingPluginException('Unknown preview command: ${call.method}');
     });
-    final fileName = File(previewPath).uri.pathSegments.last;
+    final title = previewPath == null
+        ? 'WMS - Pratinjau QR'
+        : 'WMS Preview - ${File(previewPath).uri.pathSegments.last}';
     unawaited(
       windowManager.waitUntilReadyToShow(
         WindowOptions(
           size: const Size(1100, 750),
           center: true,
           skipTaskbar: false,
-          title: 'WMS Preview - $fileName',
+          title: title,
         ),
         () async {
           await windowManager.maximize();
@@ -53,7 +60,18 @@ Future<void> main() async {
         },
       ),
     );
-    runApp(PreviewWindowApp(path: previewPath));
+    runApp(
+      qrValues != null
+          ? MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: WmsTheme.light,
+              home: QrPreviewView(
+                values: qrValues,
+                onClose: () => windowManager.close(),
+              ),
+            )
+          : PreviewWindowApp(path: previewPath!),
+    );
     return;
   }
   runApp(const ListenerApp());

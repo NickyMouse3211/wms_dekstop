@@ -1,6 +1,8 @@
+import 'package:pdf/pdf.dart';
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import '../../../../core/services/label_print_service.dart';
+import '../../../../core/constants/wms_theme.dart';
 import '../../../components/section_card.dart';
 
 class PrinterSettingsCard extends StatefulWidget {
@@ -10,10 +12,6 @@ class PrinterSettingsCard extends StatefulWidget {
 }
 
 class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
-  final _qrWidth = TextEditingController(text: '60');
-  final _qrHeight = TextEditingController(text: '40');
-  final _barcodeWidth = TextEditingController(text: '60');
-  final _barcodeHeight = TextEditingController(text: '40');
   final _qrMargins = List.generate(4, (_) => TextEditingController(text: '0'));
   final _barcodeMargins = List.generate(
     4,
@@ -21,6 +19,7 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
   );
   List<Printer> _printers = [];
   String? _url;
+  String _splitPaper = 'A5';
   String? _message;
   bool _busy = true;
   bool _loaded = false;
@@ -42,10 +41,7 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
       setState(() {
         _printers = printers;
         if (!_loaded) {
-          _qrWidth.text = settings.qrWidth.toString();
-          _qrHeight.text = settings.qrHeight.toString();
-          _barcodeWidth.text = settings.barcodeWidth.toString();
-          _barcodeHeight.text = settings.barcodeHeight.toString();
+          _splitPaper = settings.splitPaper;
           _qrPrintText = settings.qrPrintText;
           _barcodePrintText = settings.barcodePrintText;
           _loadMargins(_qrMargins, settings.qrMargins);
@@ -73,14 +69,18 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
     try {
       final selected = _printers.where((printer) => printer.url == _url);
       if (selected.isEmpty) throw const FormatException('Pilih printer.');
+      final format = LabelPrinterSettings.splitFormats[_splitPaper]!;
+      final width = format.width / PdfPageFormat.mm;
+      final height = format.height / PdfPageFormat.mm;
       await LabelPrintService.instance.save(
         LabelPrinterSettings(
+          splitPaper: _splitPaper,
+          qrWidth: width,
+          qrHeight: height,
+          barcodeWidth: width,
+          barcodeHeight: height,
           url: selected.first.url,
           name: selected.first.name,
-          qrWidth: double.tryParse(_qrWidth.text) ?? 0,
-          qrHeight: double.tryParse(_qrHeight.text) ?? 0,
-          barcodeWidth: double.tryParse(_barcodeWidth.text) ?? 0,
-          barcodeHeight: double.tryParse(_barcodeHeight.text) ?? 0,
           qrPrintText: _qrPrintText,
           barcodePrintText: _barcodePrintText,
           qrMargins: _readMargins(_qrMargins),
@@ -88,7 +88,10 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
         ),
       );
       if (mounted) {
-        setState(() => _message = 'Printer dan ukuran label disimpan.');
+        setState(
+          () => _message =
+              'Pengaturan printer disimpan untuk cetakan berikutnya. Tidak perlu mengaktifkan ulang Listener.',
+        );
       }
     } catch (error) {
       if (mounted) setState(() => _message = '$error');
@@ -99,10 +102,6 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
 
   @override
   void dispose() {
-    _qrWidth.dispose();
-    _qrHeight.dispose();
-    _barcodeWidth.dispose();
-    _barcodeHeight.dispose();
     for (final controller in [..._qrMargins, ..._barcodeMargins]) {
       controller.dispose();
     }
@@ -165,51 +164,6 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
     ),
   );
 
-  Widget _sizeFields(
-    String type,
-    TextEditingController width,
-    TextEditingController height,
-  ) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        'Ukuran label $type',
-        style: const TextStyle(fontWeight: FontWeight.w600),
-      ),
-      const SizedBox(height: 10),
-      Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: width,
-              enabled: !_busy,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: InputDecoration(
-                labelText: 'Lebar $type (mm)',
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: TextField(
-              controller: height,
-              enabled: !_busy,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: InputDecoration(
-                labelText: 'Tinggi $type (mm)',
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ],
-  );
   @override
   Widget build(BuildContext context) => SectionCard(
     title: 'Koneksi printer label',
@@ -239,8 +193,31 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
           onChanged: _busy ? null : (value) => setState(() => _url = value),
         ),
         const SizedBox(height: 14),
-        _sizeFields('QR', _qrWidth, _qrHeight),
-        _marginFields('QR', _qrMargins),
+        DropdownButtonFormField<String>(
+          key: ValueKey(_splitPaper),
+          initialValue: _splitPaper,
+          decoration: const InputDecoration(
+            labelText: 'Template kertas',
+            border: OutlineInputBorder(),
+          ),
+          items: LabelPrinterSettings.splitFormats.keys
+              .map(
+                (paper) => DropdownMenuItem(
+                  value: paper,
+                  child: Text(
+                    paper.contains('x')
+                        ? "${paper.replaceAll('x', ' × ')} mm"
+                        : paper,
+                  ),
+                ),
+              )
+              .toList(),
+          onChanged: _busy
+              ? null
+              : (value) => setState(() => _splitPaper = value!),
+        ),
+        const SizedBox(height: 14),
+        _marginFields('QR / Split / Merge', _qrMargins),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Print with text — QR'),
@@ -251,7 +228,6 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
               : (value) => setState(() => _qrPrintText = value),
         ),
         const SizedBox(height: 16),
-        _sizeFields('Barcode', _barcodeWidth, _barcodeHeight),
         _marginFields('Barcode', _barcodeMargins),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -278,6 +254,11 @@ class _PrinterSettingsCardState extends State<PrinterSettingsCard> {
               label: const Text('Simpan printer'),
             ),
           ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Cukup simpan di sini. Pengaturan berlaku untuk cetakan berikutnya tanpa mengaktifkan ulang Listener.',
+          style: TextStyle(color: WmsColors.textSecondary),
         ),
         if (_busy) const Text('Memuat / menyimpan printer...'),
         if (_message != null)

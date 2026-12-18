@@ -66,6 +66,11 @@ class ListenerRepository {
     await _server.stop();
     _settings = settings;
     _onHistoryChanged = onHistoryChanged;
+    _server.onSplitPrinterStatus =
+        LabelPrintService.instance.splitPrinterStatus;
+    _server.onMergeLabels = (labels, paper) =>
+        LabelPrintService.instance.printBoxLabels(labels, paper, isMerge: true);
+    _server.onSplitLabels = LabelPrintService.instance.printBoxLabels;
     _server.onPrintLabel = LabelPrintService.instance.printLabel;
     await _server.start(settings, processCode);
   }

@@ -11,6 +11,7 @@ class SectionCard extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.collapsible = false,
+    this.embedded = false,
   });
 
   final String title;
@@ -19,31 +20,38 @@ class SectionCard extends StatelessWidget {
   final Widget? trailing;
   final Widget child;
   final bool collapsible;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     if (collapsible) {
-      return Card(
-        clipBehavior: Clip.antiAlias,
-        child: ExpansionTile(
-          key: ValueKey('settings-section-$title'),
-          maintainState: true,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
-          childrenPadding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
-          shape: const Border(),
-          collapsedShape: const Border(),
-          leading: icon == null ? null : Icon(icon, color: WmsColors.primary),
-          title: Text(title, style: Theme.of(context).textTheme.titleLarge),
-          subtitle: subtitle == null
-              ? null
-              : Text(subtitle!, style: Theme.of(context).textTheme.bodySmall),
-          children: [
-            if (trailing != null)
-              Align(alignment: Alignment.centerRight, child: trailing),
-            child,
-          ],
+      final tile = ExpansionTile(
+        key: ValueKey('settings-section-$title'),
+        maintainState: true,
+        tilePadding: EdgeInsets.symmetric(
+          horizontal: embedded ? 0 : 22,
+          vertical: 8,
         ),
+        childrenPadding: EdgeInsets.fromLTRB(
+          embedded ? 0 : 22,
+          0,
+          embedded ? 0 : 22,
+          22,
+        ),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        leading: icon == null ? null : Icon(icon, color: WmsColors.primary),
+        title: Text(title, style: Theme.of(context).textTheme.titleLarge),
+        subtitle: subtitle == null
+            ? null
+            : Text(subtitle!, style: Theme.of(context).textTheme.bodySmall),
+        children: [
+          if (trailing != null)
+            Align(alignment: Alignment.centerRight, child: trailing),
+          child,
+        ],
       );
+      return embedded ? tile : Card(clipBehavior: Clip.antiAlias, child: tile);
     }
     return Card(
       child: Padding(
